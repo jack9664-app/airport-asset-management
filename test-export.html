@@ -699,7 +699,7 @@ function adminPage(){
  const rows=profiles.map(([uid,a])=>`<tr><td>${esc(a.email||uid)}<div class="muted" style="font-size:11px">${esc(uid)}</div></td><td>${esc(a.displayName||'未設定')}</td><td>${esc(a.role||'')}</td><td>${a.active===true?'啟用':'停用'}</td><td><button class="btn small" onclick="editAdminName('${esc(uid)}')">設定名稱</button> ${a.role==='owner'?'':`<label><input type="checkbox" ${a.canManageAnnouncements===true?'checked':''} onchange="setAnnouncementPermission('${esc(uid)}',this)"> 可管理公告</label> <button class="btn small" onclick="editMember('${esc(uid)}')">角色／狀態</button> <button class="btn small danger" onclick="deleteAuthorizedAccount('${esc(uid)}')">刪除</button>`}</td></tr>`).join('');
 function formatPendingRequestTime(value){if(!value)return '—';const d=value?.toDate?value.toDate():new Date(value);return Number.isNaN(d.getTime())?'—':d.toLocaleString('zh-TW',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});}
  const requests=pendingRequests.filter(r=>r.status==='pending').map(r=>`<tr><td>${esc(r.email||'未提供')}<div class="muted" style="font-size:11px">${esc(r.uid)}</div></td><td>${esc(r.googleName||'—')}</td><td>${esc(formatPendingRequestTime(r.requestedAt))}</td><td><button class="btn small primary" onclick="reviewRequest('${esc(r.uid)}')">審核授權</button> <button class="btn small" onclick="rejectRequest('${esc(r.uid)}')">拒絕</button> <button class="btn small danger" onclick="deletePendingRequest('${esc(r.uid)}')">刪除</button></td></tr>`).join('');
- return heading('系統管理','帳號申請、授權與角色管理')+
+ return heading('系統管理','登入版本公告、帳號申請與角色管理')+releasePanel()+
  `<section class="panel"><h3>待審核帳號 ${pendingReady?'（'+pendingRequests.filter(r=>r.status==='pending').length+'）':''}</h3>${pendingError?`<p class="note">${esc(pendingError)}</p>`:pendingReady?`<div class="tablewrap"><table><thead><tr><th>Google 帳號／UID</th><th>Google 名稱</th><th>申請時間</th><th>操作</th></tr></thead><tbody>${requests||'<tr><td colspan="4">目前沒有待審核申請</td></tr>'}</tbody></table></div>`:'<p class="muted">申請名單讀取中…</p>'}</section>`+
  `<section class="panel"><h3>已授權帳號</h3>${adminProfilesError?`<p class="note">${esc(adminProfilesError)}</p>`:adminProfilesReady?`<div class="tablewrap"><table><thead><tr><th>Google 帳號／UID</th><th>顯示名稱</th><th>角色</th><th>狀態</th><th>操作</th></tr></thead><tbody>${rows||'<tr><td colspan="5">尚無授權帳號</td></tr>'}</tbody></table></div>`:'<p class="muted">帳號名單讀取中…</p>'}</section>`+
  `<section class="panel"><h3>設備名稱／型號審核</h3><p class="muted">僅 Owner 可核准或拒絕；核准後加入維修選單，不修改財產清冊。</p>${repairRequests.filter(x=>x.status==='pending').map(x=>`<div class="workitem"><strong>${esc(x.deviceName)} ／ ${esc(x.brandModel)}</strong><div class="muted">申請人：${esc(x.requesterEmail||x.requesterUid||'')}</div><div class="flex" style="margin-top:8px"><button class="btn small primary" onclick="reviewRepairCatalog('${esc(x.id)}',true)">核准</button><button class="btn small" onclick="reviewRepairCatalog('${esc(x.id)}',false)">拒絕</button></div></div>`).join('')||'<div class="empty">目前沒有待審核項目</div>'}</section>`+
@@ -908,20 +908,50 @@ window.transfer=transfer;
 window.accessGranted=false;
 // 每次正式發布更新 id、version。有指定公告才填 items，否則留空使用預設文案。
 const releaseInfo={id:'1.4-001',version:'V1.4',preview:true,items:['財產清冊可匯出 Excel。選擇單位或機房即可單獨匯出，選擇全部可下載整份清冊。','有填寫備註 2 或備註 3 時，匯出表會在原備註欄後加上對應欄位。','勾選「本次更新不再通知」再按「我知道了」，下次發布新版時才會再次提醒。']};
-function showReleaseNotice(uid){
+const releaseDocId=(releaseInfo.preview?'test-':'live-')+releaseInfo.id;
+let releaseState;
+function resetReleaseEditor(){
+ releaseState={text:releaseInfo.items.join('\n'),draft:null,revision:'',ready:false,busy:false,message:'正在讀取版本公告…'};
+}
+resetReleaseEditor();
+function releasePanel(){
+ const s=releaseState;
+ return `<section class="panel"><h3>登入版本公告 · ${esc(releaseInfo.version)}${releaseInfo.preview?' 測試版':''}</h3>
+ <p class="muted">登入後以彈出視窗顯示，與跑馬燈分開。每行一項，留空顯示「小幅度 Bug 修復。」</p>
+ <label for="releaseText">更新內容</label>
+ <textarea id="releaseText" rows="5" maxlength="3000" style="width:100%;resize:vertical;margin:8px 0" oninput="releaseState.draft=this.value" ${s.busy?'disabled':''}>${esc(s.draft??s.text)}</textarea>
+ <div class="actions"><button class="btn" onclick="showReleaseNotice(window.handoverCurrentUid,true)">預覽彈窗</button>
+ <button class="btn primary" onclick="saveReleaseText()" ${!s.ready||s.busy?'disabled':''}>儲存公告</button>
+ ${!s.ready&&!s.busy?'<button class="btn" onclick="window.loadReleaseText(window.handoverCurrentUid,false)">重新讀取</button>':''}</div>
+ <p role="status" class="muted">${esc(s.message)}</p></section>`;
+}
+async function saveReleaseText(){
+ const s=releaseState;
+ if(!window.accessGranted||window.currentRole!=='owner'||!s.ready||s.busy)return;
+ const text=(s.draft??s.text).trim();
+ if(text.length>3000)return alert('公告上限為 3000 字');
+ if(text===s.text)return alert('內容沒有變更');
+ s.busy=true;s.message='儲存中…';render();
+ try{
+  s.revision=await window.writeReleaseText(text,s.revision);
+  s.text=text;s.draft=null;s.message='已儲存。使用者下次登入時會看到更新後的公告。';
+ }catch(e){s.message='儲存失敗，草稿已保留。'+e.message;s.ready=false}
+ finally{s.busy=false;if(s===releaseState&&page==='admin')render()}
+}
+function showReleaseNotice(uid,preview=false){
  const dialog=document.getElementById('releaseDialog');
  if(!uid||!window.accessGranted||dialog.open)return;
- const key=['airportAsset','release',releaseInfo.preview?'test':'live',uid,releaseInfo.id].join(':');
- try{if(localStorage.getItem(key)==='read')return}catch{}
+ const key=['airportAsset','release',releaseInfo.preview?'test':'live',uid,releaseInfo.id+(releaseState.revision?'-'+releaseState.revision:'')].join(':');
+ try{if(!preview&&localStorage.getItem(key)==='read')return}catch{}
  const skip=document.getElementById('releaseSkip');
- skip.checked=false;
+ skip.checked=false;skip.parentElement.style.display=preview?'none':'flex';
  document.getElementById('releaseTitle').textContent=releaseInfo.version+(releaseInfo.preview?' 測試版':'');
- const items=releaseInfo.items.filter(t=>t.trim());
+ const items=(preview?(releaseState.draft??releaseState.text):releaseState.text).split('\n').map(t=>t.trim()).filter(Boolean);
  document.getElementById('releaseItems').replaceChildren(...(items.length?items:['小幅度 Bug 修復。']).map(text=>{
-  const li=document.createElement('li');li.textContent=text;return li;
+  const li=document.createElement('li');li.style.overflowWrap='anywhere';li.textContent=text;return li;
  }));
  document.getElementById('releaseConfirm').onclick=()=>{
-  if(skip.checked){
+  if(!preview&&skip.checked){
    try{localStorage.setItem(key,'read')}catch{alert('瀏覽器無法儲存已讀狀態，下次登入會再次顯示公告。')}
   }
   dialog.close();
@@ -1731,6 +1761,34 @@ function startHandoverDashboard(u){if(handoverDashStop)return;handoverDashStop=o
 
  let announcementGeneration=0,announcementTimer=null,stopAnnouncementPermission=null;
  window.loadAnnouncements=async()=>{const generation=announcementGeneration,uid=auth.currentUser?.uid;if(!window.accessGranted||!uid)return;try{const snap=await getDocsFromServer(collection(db,'announcements'));if(generation!==announcementGeneration||auth.currentUser?.uid!==uid||!window.accessGranted)return;announcementRows=snap.docs.map(d=>({id:d.id,...d.data()}));announcementError='';announcementLoaded=true}catch(e){if(generation!==announcementGeneration)return;announcementError='公告讀取失敗：'+e.message;announcementLoaded=true}renderAnnouncementBanner();if(page==='announcements')render()};
+ const releaseRef=doc(db,'releaseNotices',releaseDocId);
+ window.loadReleaseText=async(uid,notify)=>{
+  const s=releaseState;
+  if(!uid||auth.currentUser?.uid!==uid||!window.accessGranted||s.busy)return;
+  s.busy=true;
+  try{
+   const snap=await getDocFromServer(releaseRef);
+   if(s!==releaseState||auth.currentUser?.uid!==uid||!window.accessGranted)return;
+   const data=snap.data();
+   if(data){s.text=data.content;s.revision=data.revision}
+   s.ready=true;s.message=data?'已載入雲端公告。修改後，已讀的使用者也會在下次登入看到新內容。':'目前使用隨版本發布的預設公告。';
+  }catch(e){s.ready=false;s.message='無法讀取雲端公告，暫用內建內容。'+(e.code==='permission-denied'?'請確認 releaseNotices 的 Firestore 權限。':e.message)}
+  finally{s.busy=false}
+  if(s!==releaseState||auth.currentUser?.uid!==uid||!window.accessGranted)return;
+  if(page==='admin')render();
+  if(notify)showReleaseNotice(uid);
+ };
+ window.writeReleaseText=async(content,previous)=>{
+  const uid=auth.currentUser?.uid;
+  if(!uid||!window.accessGranted||window.currentRole!=='owner')throw Error('僅 Owner 可編輯');
+  const revision=crypto.randomUUID();
+  await runTransaction(db,async tx=>{
+   const snap=await tx.get(releaseRef);
+   if((snap.data()?.revision||'')!==previous)throw Error('公告已由其他分頁更新，請重新讀取後核對。');
+   tx.set(releaseRef,{content,revision,updatedBy:uid,updatedAt:serverTimestamp()});
+  });
+  return revision;
+ };
  function startAnnouncements(user){resetAnnouncements();const uid=user.uid;stopAnnouncementPermission=onSnapshot(doc(db,'admins',uid),snap=>{if(auth.currentUser?.uid!==uid)return;const a=snap.data();window.announcementPermission=a?.active===true&&a.canManageAnnouncements===true;if(!a||a.active!==true){window.accessGranted=false;resetAnnouncements();showAuthScreen('帳號已停用','請聯絡系統管理者','<button class="btn" onclick="signOutUser()">登出</button>');return}render()},()=>{window.announcementPermission=false;if(window.accessGranted)render()});window.loadAnnouncements();announcementTimer=setInterval(renderAnnouncementBanner,15000)}
  function resetAnnouncements(){announcementGeneration++;if(stopAnnouncementPermission)stopAnnouncementPermission();stopAnnouncementPermission=null;clearInterval(announcementTimer);announcementTimer=null;announcementRows=[];announcementError='';announcementLoaded=false;window.announcementPermission=false;renderAnnouncementBanner()}
  const originalStopCloudAssets=window.stopCloudAssets;window.stopCloudAssets=()=>{resetAnnouncements();originalStopCloudAssets?.()};
@@ -1738,6 +1796,7 @@ function startHandoverDashboard(u){if(handoverDashStop)return;handoverDashStop=o
  window.cloudSaveAnnouncement=async(id,fields)=>{if(!canManageAnnouncements())throw new Error('沒有公告管理權限');const u=auth.currentUser,ref=id?doc(db,'announcements',id):doc(collection(db,'announcements')),auditRef=doc(collection(db,'announcementAudit'));await runTransaction(db,async tx=>{const snap=await tx.get(ref);if(id&&!snap.exists())throw new Error('公告已不存在，請重新載入');const previous=snap.exists()?snap.data():null;const after={...fields,lastAuditId:auditRef.id,createdBy:previous?.createdBy||u.uid,createdAt:previous?.createdAt||serverTimestamp(),updatedBy:u.uid,updatedAt:serverTimestamp()};tx.set(ref,after);tx.set(auditRef,{announcementId:ref.id,action:id?'修改公告':'新增公告',before:previous,after,actorUid:u.uid,timestamp:serverTimestamp()})})};
 
  onAuthStateChanged(auth,async user=>{
+  resetReleaseEditor();
   document.getElementById('releaseDialog')?.close();
   window.stopV046Preview?.();
   window.accessGranted=false;window.stopCloudAssets?.();
@@ -1791,7 +1850,7 @@ function startHandoverDashboard(u){if(handoverDashStop)return;handoverDashStop=o
    render();
    startAdminProfiles(user,info);
    startAnnouncements(user);
-   try{showReleaseNotice(user.uid)}catch(err){console.warn('版本公告顯示失敗',err)}
+   window.loadReleaseText(user.uid,true).catch(err=>console.warn('版本公告顯示失敗',err));
    startRepairDirectory(user);
    if(info.role==='owner')startRequests(user);
   }catch(e){showAuthScreen('無法確認帳號授權','無法取得帳號授權資料，請確認網路連線或聯絡系統管理者。錯誤代碼：'+e.message,'<button class="btn" onclick="signOutUser()">登出</button>')}
