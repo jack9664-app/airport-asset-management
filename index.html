@@ -183,7 +183,7 @@ function showModal(title, content, footer = '') {
 }
 function closeModal() {
   const modal = $('overlay').querySelector('dialog');
-  if (!modal) return;
+  if (!modal || (handoverBusy && modal.querySelector('.handover-upload-status'))) return;
   modal.close();
   modal.remove();
 }
@@ -395,16 +395,66 @@ function handoverUploadPanel(){return `<div class="handover-upload-status" hidde
 function handoverUploadStatus(form,message,done=0,total=0){const box=form.querySelector('.handover-upload-status');if(!box)return;box.hidden=false;box.querySelector('.handover-upload-message').textContent=message;const bar=box.querySelector('progress');bar.max=Math.max(total,1);bar.value=done;box.querySelector('.handover-upload-count').textContent=total?done+' / '+total+' 張':''}
 function handoverLock(form,locked){for(const el of form.querySelectorAll('button,input,select,textarea'))el.disabled=locked}
 
+async function finishHandoverPhotos(form,target){
+ form.savedTarget=target;
+ const id=target.handoverId;
+ if(target.kind==='progress'){handoverProgressCache[id]=[];delete handoverProgressCursors[id]}
+ const result=await uploadPendingPhotos(form,target);
+ if(result.error){
+  const message='文字已儲存，剩餘 '+(result.total-result.done)+' 張照片未完成。'+result.error;
+  handoverUploadStatus(form,message,result.done,result.total);
+  form.querySelector('.handover-upload-status .muted:last-child').textContent='可移除待傳照片或重試。關閉後可從原紀錄編輯。';
+  form.querySelector('[type=submit]').textContent='重試剩餘照片';
+  const cancel=form.querySelector('.actions button[type=button]');
+  if(cancel){cancel.textContent='關閉';cancel.onclick=closeModal}
+  alert(message);
+ }else{
+  const dialog=form.closest('dialog');
+  if(dialog){dialog.close();dialog.remove()}
+ }
+ window.reloadHandovers?.();
+}
+function unlockHandoverForm(form){
+ handoverBusy=false;
+ if(!form.isConnected)return;
+ handoverLock(form,false);
+ if(form.savedTarget){
+  for(const el of form.querySelectorAll('[name],.photo-gallery button,.actions button[type=button]:not(:first-child)'))el.disabled=true;
+  for(const el of form.querySelectorAll('.pending-photo-picker button'))el.disabled=false;
+ }else{
+  const info=form.elements.isInfoNote;
+  if(info)toggleHandoverTerminal(info);
+ }
+}
+async function retryHandoverPhotos(form){
+ handoverBusy=true;
+ handoverLock(form,true);
+ try{
+  if(pendingPhotoFiles(form).length)await window.photoBridgeInitForUpload();
+  await finishHandoverPhotos(form,form.savedTarget);
+ }catch(err){alert('文字已儲存，照片重試失敗：'+err.message)}
+ finally{unlockHandoverForm(form)}
+}
+const pendingDriveUploads=new WeakMap();
 async function uploadPendingPhotos(form,target){
  const files=pendingPhotoFiles(form).slice();let done=0;
  for(const file of files){
   try{
+   let uploaded=pendingDriveUploads.get(file);
+   if(!uploaded){
    handoverUploadStatus(form,'正在壓縮第 '+(done+1)+' 張照片…',done,files.length);
    const image=await photoJpeg(file);
    handoverUploadStatus(form,'正在連線及上傳第 '+(done+1)+' 張照片（最多等待約 150 秒，不會自動重試）…',done,files.length);
-   const uploaded=await window.photoCloudUpload(target,image);window.photoUploadedName=uploaded.fileName;
+   uploaded=await window.photoCloudUpload(target,image);pendingDriveUploads.set(file,uploaded);
+   }
+   window.photoUploadedName=uploaded.fileName;
    handoverUploadStatus(form,'正在儲存第 '+(done+1)+' 張照片的資料庫關聯…',done,files.length);
    try{await window.photoCloudUpdate(target,uploaded.fileId)}catch(err){throw Error('照片資料關聯儲存失敗：'+err.message+'（Drive 檔案 ID：'+uploaded.fileId+'；請勿重複上傳）')}done++;
+   pendingDriveUploads.delete(file);
+   const box=form.querySelector('.pending-photo-picker');
+   box.pendingFiles=box.pendingFiles.filter(f=>f!==file);
+   box.dataset.existing=String(Number(box.dataset.existing||0)+1);
+   renderPendingPhotos(box);
    handoverUploadStatus(form,'已完成 '+done+' / '+files.length+' 張',done,files.length);
   }catch(e){handoverUploadStatus(form,'照片上傳中斷：已完成 '+done+' / '+files.length+' 張',done,files.length);return {done,total:files.length,error:e.message}}
  }
@@ -413,7 +463,7 @@ async function uploadPendingPhotos(form,target){
 function handoverLocationLabel(h){return h?.isInfoNote?'資訊備註':h?.terminal||'未設定'}
 function toggleHandoverTerminal(box){const sel=box.form.elements.terminal;sel.disabled=box.checked;sel.required=!box.checked;if(box.checked)sel.value=''}
 function openHandover(id){if(denyViewer())return;const h=handovers.find(x=>x.id===id);showModal(h?'編輯原始交接':'新增工作交接',`<form onsubmit="saveHandover(event,'${esc(id||'')}')"><div class="formgrid"><div class="wide"><label for="handover-date">交接日期</label><input type="date" id="handover-date" name="date" required value="${esc(h?.date||handoverDate())}"></div><div class="wide"><label style="display:inline-flex;align-items:center;justify-content:flex-start;gap:10px;width:auto;max-width:100%;cursor:pointer"><input type="checkbox" name="isInfoNote" value="yes" style="width:18px;height:18px;min-width:18px;flex:0 0 18px;margin:0;padding:0;accent-color:#316dca" ${h?.isInfoNote?'checked':''} onchange="toggleHandoverTerminal(this)">資訊備註（不指定航廈）</label></div><div class="wide"><label for="handover-terminal">交接航廈</label><select id="handover-terminal" name="terminal" ${h?.isInfoNote?'disabled':''} ${h?.isInfoNote?'':'required'}><option value="">${h?.isInfoNote?'不適用':'請選擇航廈'}</option><option value="第一航廈" ${h?.terminal==='第一航廈'?'selected':''}>第一航廈</option><option value="第二航廈" ${h?.terminal==='第二航廈'?'selected':''}>第二航廈</option></select></div><div class="wide"><label for="handover-title">交接標題</label><input id="handover-title" name="title" maxlength="120" required value="${esc(h?.title||'')}"></div><div class="wide"><label for="handover-content">原始交接內容</label><textarea id="handover-content" name="content" maxlength="10000" required style="min-height:145px">${esc(h?.content||'')}</textarea></div><div class="wide"><label>相關照片（最多 5 張）</label>${h?photoGalleryMarkup({kind:"handover",handoverId:h.id},h.photos,true):pendingPhotoPicker()}</div></div>${handoverUploadPanel()}<div class="actions"><button type="button" class="btn" onclick="closeModal()">取消</button>${h?`<button type="button" class="btn" onclick="openHandoverProgress('${esc(id)}')">更新狀態／新增進度</button>`:""}<button class="btn primary" type="submit">儲存</button></div></form>`)}
-async function saveHandover(e,id){e.preventDefault();if(denyViewer()||handoverBusy)return;const d=Object.fromEntries(new FormData(e.target));if(!d.title?.trim()||!d.content?.trim()||!d.date)return;const isInfoNote=d.isInfoNote==='yes';const terminal=isInfoNote?'':d.terminal;if(!isInfoNote&&!['第一航廈','第二航廈'].includes(terminal)){alert('請選擇交接航廈');return}handoverBusy=true;const form=e.target;handoverLock(form,true);handoverUploadStatus(form,'正在確認照片服務連線…');try{if(pendingPhotoFiles(form).length)await window.photoBridgeInitForUpload();handoverUploadStatus(form,'正在儲存交接紀錄…');const savedId=await window.cloudSaveHandover({title:d.title.trim(),content:d.content.trim(),date:d.date,terminal,isInfoNote},id);const result=await uploadPendingPhotos(form,{kind:'handover',handoverId:savedId||id});if(result.error){alert(`交接已儲存，但照片上傳失敗（成功 ${result.done}/${result.total} 張）：${result.error}。表單將保留，請勿重複按儲存；先確認照片權限規則。`);return}closeModal();window.reloadHandovers?.()}catch(err){alert('儲存交接失敗：'+err.message)}finally{handoverBusy=false;if(form.isConnected)handoverLock(form,false)}}
+async function saveHandover(e,id){e.preventDefault();if(denyViewer()||handoverBusy)return;if(e.target.savedTarget)return retryHandoverPhotos(e.target);const d=Object.fromEntries(new FormData(e.target));if(!d.title?.trim()||!d.content?.trim()||!d.date)return;const isInfoNote=d.isInfoNote==='yes';const terminal=isInfoNote?'':d.terminal;if(!isInfoNote&&!['第一航廈','第二航廈'].includes(terminal)){alert('請選擇交接航廈');return}if(!id&&handovers.some(h=>h.status!=='已刪除'&&h.date===d.date&&h.title?.trim()===d.title.trim()&&h.content?.trim()===d.content.trim()&&(h.terminal||'')===terminal)&&!confirm('已載入的交接中有同日、同航廈且標題與內容相同的紀錄。確定仍要新增一筆嗎？'))return;handoverBusy=true;const form=e.target;handoverLock(form,true);handoverUploadStatus(form,'正在確認照片服務連線…');try{if(pendingPhotoFiles(form).length)await window.photoBridgeInitForUpload();handoverUploadStatus(form,'正在儲存交接紀錄…');const savedId=await window.cloudSaveHandover({title:d.title.trim(),content:d.content.trim(),date:d.date,terminal,isInfoNote},id);await finishHandoverPhotos(form,{kind:'handover',handoverId:savedId||id})}catch(err){alert('儲存交接失敗：'+err.message)}finally{unlockHandoverForm(form)}}
 function handoverDetailMarkup(h){
  const ps=(handoverProgressCache[h.id]||[]).filter(p=>!p.deleted);
  const latest=ps[0]||null;
@@ -425,7 +475,7 @@ function handoverDetailMarkup(h){
 }
 function openHandoverDetail(id){const h=handovers.find(x=>x.id===id);if(!h)return;showModal('交接內容與處理歷程',handoverDetailMarkup(h));window.loadHandoverProgress?.(id,false)}
 function openHandoverProgress(id,pid=''){if(denyViewer())return;const h=handovers.find(x=>x.id===id);if(!h)return;const p=(handoverProgressCache[id]||[]).find(x=>x.id===pid);showModal(p?'修改處理進度':'新增處理進度',`<form onsubmit="saveHandoverProgress(event,'${esc(id)}','${esc(pid)}')"><div class="formgrid"><div class="wide"><label>處理日期</label><input name="date" type="date" required value="${esc(p?.date||handoverDate())}"></div><div class="wide"><label>目前處理進度</label><textarea name="content" required maxlength="10000" style="min-height:145px">${esc(p?.content||'')}</textarea></div>${!p?`<div class="wide"><label>處理狀態</label><select name="status"><option value="處理中" ${h.status==='處理中'?'selected':''}>處理中</option><option value="已完成" ${h.status==='已完成'?'selected':''}>已完成</option></select></div>${h.status==='已完成'?'<div class="wide"><label>重新開啟原因（改為處理中時必填）</label><textarea name="reopenReason" maxlength="1000"></textarea></div>':''}`:''}<div class="wide"><label>進度照片（最多 5 張）</label>${p?photoGalleryMarkup({kind:"progress",handoverId:id,progressId:pid},p.photos,true):pendingPhotoPicker()}</div></div>${handoverUploadPanel()}<div class="actions"><button type="button" class="btn" onclick="openHandoverDetail('${esc(id)}')">取消</button><button class="btn primary" type="submit">儲存進度</button></div></form>`)}
-async function saveHandoverProgress(e,id,pid){e.preventDefault();if(denyViewer()||handoverBusy)return;const d=Object.fromEntries(new FormData(e.target));if(!d.content?.trim()||!d.date)return;const h=handovers.find(x=>x.id===id);if(!pid&&h?.status==='已完成'&&d.status==='處理中'&&!d.reopenReason?.trim()){alert('重新開啟已完成事項必須填寫原因');return}handoverBusy=true;const form=e.target;handoverLock(form,true);handoverUploadStatus(form,'正在確認照片服務連線…');try{if(pendingPhotoFiles(form).length)await window.photoBridgeInitForUpload();handoverUploadStatus(form,'正在儲存處理進度…');const savedPid=await window.cloudSaveHandoverProgress(id,{date:d.date,content:d.content.trim(),status:d.status,reopenReason:(d.reopenReason||'').trim()},pid);const result=await uploadPendingPhotos(form,{kind:'progress',handoverId:id,progressId:savedPid||pid});if(result.error){alert(`進度已儲存，但照片上傳失敗（成功 ${result.done}/${result.total} 張）：${result.error}。表單將保留，請勿重複按儲存；先確認照片權限規則。`);return}closeModal();window.reloadHandovers?.();handoverProgressCache[id]=[];delete handoverProgressCursors[id];}catch(err){alert('進度儲存失敗：'+err.message)}finally{handoverBusy=false;if(form.isConnected)handoverLock(form,false)}}
+async function saveHandoverProgress(e,id,pid){e.preventDefault();if(denyViewer()||handoverBusy)return;if(e.target.savedTarget)return retryHandoverPhotos(e.target);const d=Object.fromEntries(new FormData(e.target));if(!d.content?.trim()||!d.date)return;const h=handovers.find(x=>x.id===id);if(!pid&&h?.status==='已完成'&&d.status==='處理中'&&!d.reopenReason?.trim()){alert('重新開啟已完成事項必須填寫原因');return}handoverBusy=true;const form=e.target;handoverLock(form,true);handoverUploadStatus(form,'正在確認照片服務連線…');try{if(pendingPhotoFiles(form).length)await window.photoBridgeInitForUpload();handoverUploadStatus(form,'正在儲存處理進度…');const savedPid=await window.cloudSaveHandoverProgress(id,{date:d.date,content:d.content.trim(),status:d.status,reopenReason:(d.reopenReason||'').trim()},pid);await finishHandoverPhotos(form,{kind:'progress',handoverId:id,progressId:savedPid||pid})}catch(err){alert('進度儲存失敗：'+err.message)}finally{unlockHandoverForm(form)}}
 async function deleteHandover(id){
  if(denyViewer()||handoverBusy)return;
  const h=handovers.find(x=>x.id===id);if(!h||h.status==='已刪除')return;
@@ -1266,7 +1316,7 @@ try{
   const u=handoverGuard(),ref=target.kind==='progress'?doc(db,'handovers',target.handoverId,'progress',target.progressId):doc(db,'handovers',target.handoverId);
   await runTransaction(db,async tx=>{const snap=await tx.get(ref);if(!snap.exists())throw Error('紀錄不存在');const d=snap.data();if(d.deleted||d.status==='已刪除')throw Error('紀錄已刪除');const photos=Array.isArray(d.photos)?d.photos:[];const active=photos.filter(x=>!x.deleted);const now=new Date().toISOString();let next;
    if(deleted){if(!active.some(x=>x.fileId===fileId))throw Error('照片已被移除');next=photos.map(x=>x.fileId===fileId?{...x,deleted:true,deletedBy:u.uid,deletedAt:now}:x)}
-   else {if(active.length>=5)throw Error('每筆最多 5 張照片');if(photos.some(x=>x.fileId===fileId))throw Error('照片重複');next=[...photos,{fileId,fileName:window.photoUploadedName||fileId,createdBy:u.uid,createdAt:now,deleted:false}]}
+   else {if(active.some(x=>x.fileId===fileId))return;if(active.length>=5)throw Error('每筆最多 5 張照片');if(photos.some(x=>x.fileId===fileId))throw Error('照片重複');next=[...photos,{fileId,fileName:window.photoUploadedName||fileId,createdBy:u.uid,createdAt:now,deleted:false}]}
    tx.update(ref,{photos:next,version:(d.version||0)+1,updatedAt:now,updatedBy:u.uid});
    tx.set(doc(collection(db,'handoverAudit')),{handoverId:target.handoverId,progressId:target.progressId||'',action:deleted?'移除照片':'新增照片',actorUid:u.uid,actorName:handoverProfile(u).name,changes:{photoId:{before:deleted?fileId:'',after:deleted?'':fileId}},date:handoverDate(),createdAt:serverTimestamp()});
   });
