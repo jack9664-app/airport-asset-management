@@ -1,22 +1,30 @@
 # 桃機群曜財產管理｜專案開發交接與狀態紀錄
 
-> 更新：2026-11-04。此文件是跨交談接續的狀態入口，不代表所有功能已完成實際端對端驗收。開發前仍應核對 GitHub 最新程式、開發規範及使用者回報。
+> 更新：2027-01-01。此文件是跨交談接續的狀態入口，不代表所有功能已完成實際端對端驗收。開發前仍應核對 GitHub 最新程式、開發規範及使用者回報。
 
-## 版本工作入口（2026-11-04 調整）
-- 現行 V1.3：公告功能、既有問題修正與待追蹤事項統一記於 [工作日誌 #5](https://github.com/jack9664-app/airport-asset-management/issues/5)。較早實際發布的修正保留原日期與版本歷史。
-- 後續 V1.4：原 V1.3 預定新增功能完整順延至 [需求 #2](https://github.com/jack9664-app/airport-asset-management/issues/2)，包含叫修記錄統計、兩份財產調查表 Excel 匯出（自動數量統計表）、班表與小幅優化；原已確認規格及待討論內容保留。
-- 未解決的 Chrome 登入與部署速度問題仍列 V1.3 待排查，不因版本重整標記完成。
+## 版本工作入口（2027-01-01 調整）
+- 現行 V1.4：2026-12-28 正式發布，發布與未完工項見 [V1.4 工作日誌 #2](https://github.com/jack9664-app/airport-asset-management/issues/2)。截至 2027-01-01 的交接分類／照片等修正維持 V1.4，不另升版。
+- 後續 V1.5：使用者已確認資料安全強化方向，詳見 [V1.5 工作日誌與開發計畫 #6](https://github.com/jack9664-app/airport-asset-management/issues/6)。狀態為規劃，尚未開發或部署。
+- 歷史 V1.3：公告與既有問題修正詳見 [工作日誌 #5](https://github.com/jack9664-app/airport-asset-management/issues/5)。未解決的 Chrome 登入與部署速度問題保留追蹤。
+- V1.4 未完成的自動數量統計表、獨立叫修統計、班表仍沿 #2 追蹤，不自動併入 V1.5。
+
+## V1.5 核心決策（2027-01-01，使用者確認）
+- 採 AES-256-GCM 欄位級加密，加上 Shamir 三取二金鑰份額隔離及固定邏輯後端加解密；主要組合優先、另一份額備援；不足兩個有效份額即停止受影響的加解密，不降級明文。
+- 維持現有 Google 登入、白名單、角色權限及業務操作，金鑰不交付使用者。完整金鑰僅於受控後端運算時使用；另規劃離線備份及復原。
+- 候選後端為 Cloudflare Workers，三個份額服務、欄位範圍及實際免費額度尚待評估與確認；目標維持零月費，不擅自啟用付費服務。
+- 依 #6 順序進行 P0 架構與費用確認、P1 加解密後端、P2 金鑰備援、P3 相容性及安全驗收、P4 資料遷移及發布。獨立測試環境先行；未獲 Owner 明確授權不得修改正式程式、Rules、GAS 或正式資料。
+- 金鑰拆分不消除後端遭入侵及已匯出明文的風險；公開工作日誌不記錄實際秘密資訊。
 
 ## 目前正式基準（優先閱讀）
 - 專案：桃機群曜財產管理；與「桃機便當團」完全獨立。
 - GitHub：`jack9664-app/airport-asset-management`，主分支 `main`。
 - GitHub Pages 正式網址：https://jack9664-app.github.io/airport-asset-management/
-- 正式網站入口：根目錄 `index.html`。2026-11-03 正式發布 V1.3（`main:index.html`，commit `131f1090`）；實際線上端對端功能仍以測試回報為準。
-- 版本顯示規格：瀏覽器標籤頁與帳號旁版本標籤都只顯示 V1.3，不加「增量同步」等功能說明；以後升版兩處同步更新。
+- 正式網站入口：根目錄 `index.html`。2026-12-28 正式發布 V1.4（`main:index.html`，commit `a1d7a0b`）；2027-01-01 最近交接分類修正 commit `07e3baf` 維持 V1.4。實際線上端對端功能仍以測試回報為準。
+- 版本顯示規格：瀏覽器標籤頁與帳號旁版本標籤都只顯示 V1.4，不加「增量同步」等功能說明；以後升版兩處同步更新。
 - Firebase 專案：`taoyuancyd-asset-mgmt`。Firebase Auth／Firestore 從網頁程式連線；GitHub Pages 是網頁部署方式。
 - Firebase Functions：未啟用，維持免費方案；使用者**不使用 Firebase CLI 部署**。根目錄 `.firebaserc` 只是 CLI 預設專案對應設定，對 GitHub Pages、網頁 Firebase SDK、GAS、增量同步並非必要，**可以刪除**。2026-10-17 查無根目錄 `firebase.json`；本次僅更新文件，未代為刪除 `.firebaserc`。
 - 圖片：Google Drive + Apps Script（GAS），與 Firestore 中繼資料關聯；GAS 發布與 GitHub HTML 部署分開。
-- 資料現況：僅 Client／Server 財產為真實資料；工作交接、維修、備品餘料等目前為測試資料；尚未對其他人公開使用。
+- 資料現況：早期曾記錄僅 Client／Server 財產為真實資料、其他為測試資料；該描述屬歷史開發階段，不可套用於現行正式 V1.4。V1.5 應以獨立測試資料進行，不得假設正式業務資料為測試資料。
 
 ## V1.2 財產清冊搜尋與版面正式更新（2026-10-18）
 - 使用者已驗收獨立測試頁 `preview-v12-integrated-search.html`，並明確授權發布正式首頁。
